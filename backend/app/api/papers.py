@@ -1,7 +1,7 @@
 
 import asyncio
 import logging
-
+from backend.app.services.results_service import extract_metric_results
 from fastapi import APIRouter, UploadFile, File, HTTPException
 
 from backend.app.services.pdf_service import extract_pdf_text
@@ -56,6 +56,7 @@ async def read_pdf_upload(file: UploadFile):
     return content
 
 
+
 async def get_verified_research(pages):
 
     extraction = await asyncio.to_thread(
@@ -81,17 +82,52 @@ async def get_verified_research(pages):
         reported_results=validated["reported_results"]
     )
 
+    # Extract numerical metric results using Python
+    detected_results = await asyncio.to_thread(
+        extract_metric_results,
+        pages
+    )
+
+    # Merge LLM and Python results without exact duplicates
+    existing_results = {
+        (
+            item.value.strip().lower(),
+            item.page_number,
+            item.evidence.strip().lower()
+        )
+        for item in verified_extraction.reported_results
+    }
+
+    for item in detected_results:
+
+        key = (
+            item.value.strip().lower(),
+            item.page_number,
+            item.evidence.strip().lower()
+        )
+
+        if key not in existing_results:
+
+            verified_extraction.reported_results.append(item)
+            existing_results.add(key)
+
     validated_count = sum(
         len(items)
         for items in validated.values()
     )
+
+    validated_count += len(detected_results)
 
     rejected_count = sum(
         len(items)
         for items in rejected.values()
     )
 
-    return verified_extraction, validated_count, rejected_count
+    return (
+        verified_extraction,
+        validated_count,
+        rejected_count
+    )
 
 
 @router.post(
