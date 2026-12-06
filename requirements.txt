@@ -3,3 +3,7 @@ fastapi
 uvicorn[standard]
 pytest
 httpx
+pymupdf
+python-multipart
+ollama
+pydantic
