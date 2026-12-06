@@ -1,21 +1,26 @@
-
 import asyncio
 import logging
+from backend.app.services.dataset_metric_service import (
+    extract_datasets,
+    extract_evaluation_metrics
+)
+from backend.app.services.table_analysis_service import analyze_research_tables
 from backend.app.services.results_service import extract_metric_results
 from fastapi import APIRouter, UploadFile, File, HTTPException
-
+from backend.app.services.table_service import extract_pdf_tables
 from backend.app.services.pdf_service import extract_pdf_text
 from backend.app.services.section_service import extract_sections
 from backend.app.services.llm_service import extract_research_information
 from backend.app.services.evidence_service import validate_evidence
 from backend.app.services.audit_service import audit_reproducibility
-
+from backend.app.services.table_analysis_service import analyze_research_tables
 from backend.app.schemas.paper import (
     PaperExtractionResponse,
     ResearchAnalysisResponse
 )
 
 from backend.app.schemas.research import (
+    EvidenceItem,
     ResearchExtraction,
     ResearchAnalysisResult,
     ReproducibilityAudit
@@ -57,6 +62,8 @@ async def read_pdf_upload(file: UploadFile):
 
 
 
+
+
 async def get_verified_research(pages):
 
     extraction = await asyncio.to_thread(
@@ -82,41 +89,99 @@ async def get_verified_research(pages):
         reported_results=validated["reported_results"]
     )
 
-    # Extract numerical metric results using Python
     detected_results = await asyncio.to_thread(
         extract_metric_results,
         pages
     )
 
-    # Merge LLM and Python results without exact duplicates
-    existing_results = {
-        (
-            item.value.strip().lower(),
-            item.page_number,
-            item.evidence.strip().lower()
-        )
-        for item in verified_extraction.reported_results
-    }
+    detected_datasets = await asyncio.to_thread(
+        extract_datasets,
+        pages
+    )
 
-    for item in detected_results:
+    detected_metrics = await asyncio.to_thread(
+        extract_evaluation_metrics,
+        pages
+    )
 
-        key = (
-            item.value.strip().lower(),
-            item.page_number,
-            item.evidence.strip().lower()
-        )
+    def get_value(item, field):
 
-        if key not in existing_results:
+        if isinstance(item, dict):
+            return item.get(field)
 
-            verified_extraction.reported_results.append(item)
-            existing_results.add(key)
+        return getattr(item, field, None)
+
+    def merge_items(existing, new_items):
+
+        existing_keys = {
+            (
+                item.value.strip().lower(),
+                item.page_number,
+                item.evidence.strip().lower()
+            )
+            for item in existing
+        }
+
+        added = 0
+
+        for item in new_items:
+
+            value = get_value(item, "value")
+            page_number = get_value(item, "page_number")
+            evidence = get_value(item, "evidence")
+
+            if not value or not page_number or not evidence:
+                continue
+
+            value = str(value).strip()
+            evidence = str(evidence).strip()
+
+            key = (
+                value.lower(),
+                page_number,
+                evidence.lower()
+            )
+
+            if key not in existing_keys:
+
+                existing.append(
+                    EvidenceItem(
+                        value=value,
+                        page_number=page_number,
+                        evidence=evidence
+                    )
+                )
+
+                existing_keys.add(key)
+                added += 1
+
+        return added
+
+    results_added = merge_items(
+        verified_extraction.reported_results,
+        detected_results
+    )
+
+    datasets_added = merge_items(
+        verified_extraction.datasets,
+        detected_datasets
+    )
+
+    metrics_added = merge_items(
+        verified_extraction.evaluation_metrics,
+        detected_metrics
+    )
 
     validated_count = sum(
         len(items)
         for items in validated.values()
     )
 
-    validated_count += len(detected_results)
+    validated_count += (
+        results_added
+        + datasets_added
+        + metrics_added
+    )
 
     rejected_count = sum(
         len(items)
@@ -128,6 +193,8 @@ async def get_verified_research(pages):
         validated_count,
         rejected_count
     )
+
+
 
 
 @router.post(
@@ -306,6 +373,183 @@ async def audit_paper(file: UploadFile = File(...)):
                 "Reproducibility audit failed. "
                 "Check the backend terminal for the detailed error."
             )
+        ) from error
+
+    finally:
+        await file.close()
+
+@router.post("/extract-tables")
+async def extract_tables(file: UploadFile = File(...)):
+
+    try:
+
+        content = await read_pdf_upload(file)
+
+        tables = await asyncio.to_thread(
+            extract_pdf_tables,
+            content
+        )
+
+        logger.info(
+            "Table extraction completed: %s tables found",
+            len(tables)
+        )
+
+        return {
+            "filename": file.filename,
+            "total_tables": len(tables),
+            "tables": tables
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as error:
+
+        logger.exception("PDF table extraction failed")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to extract tables from this PDF"
+        ) from error
+
+    finally:
+        await file.close()
+
+
+@router.post("/analyze-tables")
+async def analyze_tables(file: UploadFile = File(...)):
+
+    try:
+
+        content = await read_pdf_upload(file)
+
+        tables = await asyncio.to_thread(
+            extract_pdf_tables,
+            content
+        )
+
+        analysis = await asyncio.to_thread(
+            analyze_research_tables,
+            tables
+        )
+
+        analyzed_count = sum(
+            1 for item in analysis
+            if item["status"] == "analyzed"
+        )
+
+        logger.info(
+            "Table analysis completed: %s tables extracted, %s analyzed",
+            len(tables),
+            analyzed_count
+        )
+
+        return {
+            "filename": file.filename,
+            "total_tables": len(tables),
+            "analyzed_tables": analyzed_count,
+            "tables": tables,
+            "analysis": analysis
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as error:
+
+        logger.exception("Research table analysis failed")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to analyze research tables"
+        ) from error
+
+    finally:
+        await file.close()
+
+
+@router.post("/report")
+async def generate_research_report(file: UploadFile = File(...)):
+
+    try:
+
+        content = await read_pdf_upload(file)
+
+        # Step 1: Extract PDF text
+        extracted_data = await asyncio.to_thread(
+            extract_pdf_text,
+            content
+        )
+
+        pages = extracted_data["pages"]
+
+        # Step 2: Detect research sections
+        sections = extract_sections(pages)
+
+        # Step 3: Extract and validate research information
+        verified_extraction, validated_count, rejected_count = (
+            await get_verified_research(pages)
+        )
+
+        # Step 4: Extract tables
+        tables = await asyncio.to_thread(
+            extract_pdf_tables,
+            content
+        )
+
+        # Step 5: Analyze extracted tables
+        table_analysis = await asyncio.to_thread(
+            analyze_research_tables,
+            tables
+        )
+
+        # Step 6: Generate reproducibility audit
+        audit = audit_reproducibility(
+            verified_extraction
+        )
+
+        analyzed_tables = sum(
+            1 for item in table_analysis
+            if item["status"] == "analyzed"
+        )
+
+        logger.info(
+            "Research report generated for %s",
+            file.filename
+        )
+
+        return {
+            "filename": file.filename,
+            "total_pages": extracted_data["total_pages"],
+            "detected_sections": len(sections),
+            "sections": sections,
+            "research_extraction": verified_extraction,
+            "evidence_validation": {
+                "validated_claims": validated_count,
+                "rejected_claims": rejected_count
+            },
+            "table_analysis": {
+                "total_tables": len(tables),
+                "analyzed_tables": analyzed_tables,
+                "tables": tables,
+                "analysis": table_analysis
+            },
+            "reproducibility_audit": audit
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as error:
+
+        logger.exception(
+            "Unified research report generation failed"
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to generate research report"
         ) from error
 
     finally:
