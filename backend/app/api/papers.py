@@ -4,7 +4,6 @@ from backend.app.services.dataset_metric_service import (
     extract_datasets,
     extract_evaluation_metrics
 )
-from backend.app.services.table_analysis_service import analyze_research_tables
 from backend.app.services.results_service import extract_metric_results
 from fastapi import APIRouter, UploadFile, File, HTTPException
 from backend.app.services.table_service import extract_pdf_tables
@@ -194,6 +193,54 @@ async def get_verified_research(pages):
         rejected_count
     )
 
+
+def build_experimental_results(tables, table_analysis):
+
+    experimental_results = []
+    
+    for table, analysis in zip(tables, table_analysis):
+
+        if analysis.get("status") != "analyzed":
+            continue
+
+        for comparison in analysis.get("comparisons", []):
+
+            experimental_results.append({
+
+                "model": comparison.get("model"),
+
+                "dataset": comparison.get("dataset"),
+
+                "metric": comparison.get("metric"),
+
+                "score": comparison.get("score"),
+                "experimental_setting": comparison.get(
+                        "experimental_setting"
+                ),
+
+                "page_number": comparison.get(
+                    "page_number",
+                    table.get("page_number")
+                ),
+
+                "evidence": comparison.get("evidence"),
+
+                "evidence_source": comparison.get(
+                    "evidence_source",
+                    "research_table"
+                ),
+
+                "dataset_source": comparison.get(
+                    "dataset_source"
+                ),
+
+                "table_number": table.get("table_number"),
+
+                "table_caption": table.get("caption")
+
+            })
+
+    return experimental_results
 
 
 
@@ -513,13 +560,18 @@ async def generate_research_report(file: UploadFile = File(...)):
             1 for item in table_analysis
             if item["status"] == "analyzed"
         )
-
+        experimental_results = build_experimental_results(
+            tables,
+            table_analysis
+        )
         logger.info(
             "Research report generated for %s",
             file.filename
         )
 
         return {
+            "experimental_result_count": len(experimental_results),
+            "experimental_results": experimental_results,
             "filename": file.filename,
             "total_pages": extracted_data["total_pages"],
             "detected_sections": len(sections),

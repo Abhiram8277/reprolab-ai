@@ -1,255 +1,295 @@
 
-import re
-
-
-METRIC_PATTERNS = {
-    "accuracy": r"\baccuracy\b",
-    "precision": r"\bprecision\b",
-    "recall": r"\brecall\b",
-    "f1-score": r"\bf1(?:[- ]score)?\b",
-    "bleu": r"\bbleu\b",
-    "auc": r"\bauc\b",
-    "rouge": r"\brouge(?:-\w+)?\b",
-    "rmse": r"\brmse\b",
-    "mae": r"\bmae\b",
-    "mse": r"\bmse\b",
-    "loss": r"\bloss\b",
-    "perplexity": r"\bperplexity\b",
-    "ppl": r"\bppl\b"
-}
-
-MAXIMIZE_METRICS = {
-    "accuracy",
-    "precision",
-    "recall",
-    "f1-score",
-    "bleu",
-    "auc",
-    "rouge"
-}
-
-MINIMIZE_METRICS = {
-    "rmse",
-    "mae",
-    "mse",
-    "loss",
-    "perplexity",
-    "ppl"
-}
-
-NUMBER_PATTERN = re.compile(
-    r"^-?\d+(?:\.\d+)?%?$"
+from backend.app.services.table_analysis_service import (
+    analyze_comparison_table,
+    analyze_research_tables
 )
 
 
-def identify_metric(header):
+def test_best_accuracy_model():
 
-    if not header:
-        return None
-
-    header_text = str(header).lower()
-
-    matches = [
-        metric
-        for metric, pattern in METRIC_PATTERNS.items()
-        if re.search(pattern, header_text)
-    ]
-
-    if len(matches) != 1:
-        return None
-
-    metric = matches[0]
-
-    if metric == "f1-score":
-        return metric
-
-    if metric in {"bleu", "rouge"}:
-        return metric
-
-    return metric
-
-
-def parse_number(value):
-
-    if value is None:
-        return None
-
-    value = str(value).strip()
-
-    if not NUMBER_PATTERN.fullmatch(value):
-        return None
-
-    value = value.replace("%", "")
-
-    try:
-        return float(value)
-    except ValueError:
-        return None
-
-
-def extract_model_score_pairs(table, metric_index):
-
-    headers = table.get("headers", [])
-    rows = table.get("rows", [])
-
-    if not headers or metric_index >= len(headers):
-        return [], []
-
-    model_columns = [
-        index
-        for index, header in enumerate(headers)
-        if re.search(r"\b(model|method|system|parser|approach)\b", str(header).lower())
-    ]
-
-    model_index = model_columns[0] if model_columns else 0
-
-    comparisons = []
-    rejected_rows = []
-
-    for row in rows:
-
-        if len(row) != len(headers):
-            rejected_rows.append({
-                "row": row,
-                "reason": "Row column count does not match table headers"
-            })
-            continue
-
-        model_name = str(row[model_index]).strip()
-        score_value = row[metric_index]
-
-        if not model_name:
-            rejected_rows.append({
-                "row": row,
-                "reason": "Missing model name"
-            })
-            continue
-
-        score = parse_number(score_value)
-
-        if score is None:
-            rejected_rows.append({
-                "row": row,
-                "reason": "Missing or ambiguous numerical score"
-            })
-            continue
-
-        comparisons.append({
-            "model": model_name,
-            "score": score
-        })
-
-    return comparisons, rejected_rows
-
-
-def analyze_comparison_table(table):
-
-    headers = table.get("headers", [])
-
-    if not headers:
-        return {
-            "status": "skipped",
-            "reason": "No table headers found",
-            "best_models": [],
-            "comparisons": [],
-            "rejected_rows": [],
-            "skipped_metrics": []
-        }
-
-    best_models = []
-    all_comparisons = []
-    rejected_rows = []
-    skipped_metrics = []
-
-    for index, header in enumerate(headers):
-
-        metric = identify_metric(header)
-
-        if metric is None:
-            continue
-
-        comparisons, rejected = extract_model_score_pairs(
-            table,
-            index
-        )
-
-        rejected_rows.extend(rejected)
-
-        if not comparisons:
-            skipped_metrics.append(str(header))
-            continue
-
-        if metric in MAXIMIZE_METRICS:
-            direction = "maximize"
-            best_score = max(
-                item["score"] for item in comparisons
-            )
-
-        elif metric in MINIMIZE_METRICS:
-            direction = "minimize"
-            best_score = min(
-                item["score"] for item in comparisons
-            )
-
-        else:
-            skipped_metrics.append(str(header))
-            continue
-
-        winning_models = [
-            item["model"]
-            for item in comparisons
-            if item["score"] == best_score
+    table = {
+        "page_number": 4,
+        "headers": ["Model", "Accuracy"],
+        "rows": [
+            ["CNN", "91.2%"],
+            ["ResNet", "94.5%"],
+            ["Proposed", "97.2%"]
         ]
-
-        metric_comparison = {
-            "metric": metric,
-            "direction": direction,
-            "best_score": best_score,
-            "models": winning_models,
-            "comparison_count": len(comparisons),
-            "comparison_scope": "rows in extracted table"
-        }
-
-        all_comparisons.append(metric_comparison)
-
-        best_models.append({
-            "model": winning_models[0],
-            "score": best_score,
-            "metric": metric,
-            "direction": direction,
-            "models": winning_models,
-            "best_score": best_score,
-            "comparison_count": len(comparisons),
-            "comparison_scope": "rows in extracted table"
-        })
-
-    if not best_models:
-        return {
-            "status": "skipped",
-            "reason": "No reliable metric comparisons found",
-            "best_models": [],
-            "comparisons": all_comparisons,
-            "page_number": table.get("page_number"),
-            "skipped_metrics": skipped_metrics,
-            "rejected_rows": rejected_rows
-        }
-
-    return {
-        "status": "analyzed",
-        "best_models": best_models,
-        "comparisons": all_comparisons,
-        "page_number": table.get("page_number"),
-        "skipped_metrics": skipped_metrics,
-        "rejected_rows": rejected_rows
     }
 
+    result = analyze_comparison_table(table)
 
-def analyze_research_tables(tables):
+    assert result["status"] == "analyzed"
+    assert result["best_models"][0]["model"] == "Proposed"
+    assert result["best_models"][0]["score"] == 97.2
 
-    results = []
 
-    for table in tables:
-        result = analyze_comparison_table(table)
-        results.append(result)
+def test_lowest_loss_model():
 
-    return results
+    table = {
+        "page_number": 5,
+        "headers": ["Model", "Loss"],
+        "rows": [
+            ["CNN", "0.35"],
+            ["ResNet", "0.21"],
+            ["Proposed", "0.12"]
+        ]
+    }
+
+    result = analyze_comparison_table(table)
+
+    assert result["status"] == "analyzed"
+    assert result["best_models"][0]["model"] == "Proposed"
+
+
+def test_skip_ambiguous_metric_header():
+
+    table = {
+        "page_number": 6,
+        "headers": ["Model", "BLEU EN-DE EN-FR"],
+        "rows": [
+            ["Transformer", "27.3 28.4"]
+        ]
+    }
+
+    result = analyze_comparison_table(table)
+
+    assert result["status"] == "skipped"
+
+
+def test_analyze_multiple_tables():
+
+    tables = [
+        {
+            "page_number": 4,
+            "headers": ["Model", "F1-score"],
+            "rows": [
+                ["Model A", "90.0"],
+                ["Model B", "95.0"]
+            ]
+        }
+    ]
+
+    result = analyze_research_tables(tables)
+
+    assert len(result) == 1
+    assert result[0]["best_models"][0]["model"] == "Model B"
+
+
+def test_compound_f1_header():
+
+    table = {
+        "page_number": 10,
+        "headers": [
+            "Parser",
+            "Training",
+            "WSJ 23 F1"
+        ],
+        "rows": [
+            [
+                "Transformer (4 layers)",
+                "WSJ only, discriminative",
+                "91.3"
+            ],
+            [
+                "Transformer (4 layers)",
+                "semi-supervised",
+                "92.7"
+            ]
+        ]
+    }
+
+    result = analyze_comparison_table(table)
+
+    assert result["status"] == "analyzed"
+    assert result["best_models"][0]["metric"] == "f1-score"
+    assert result["best_models"][0]["score"] == 92.7
+
+
+def test_model_score_attribution():
+
+    table = {
+        "page_number": 5,
+        "headers": ["Model", "Accuracy"],
+        "rows": [
+            ["CNN", "91.2%"],
+            ["ResNet", "94.5%"],
+            ["Proposed", "97.2%"]
+        ]
+    }
+
+    result = analyze_comparison_table(table)
+
+    assert result["status"] == "analyzed"
+    assert result["best_models"][0]["models"] == ["Proposed"]
+    assert result["best_models"][0]["best_score"] == 97.2
+
+
+def test_tied_best_models():
+
+    table = {
+        "page_number": 5,
+        "headers": ["Model", "F1-score"],
+        "rows": [
+            ["Model A", "95.0"],
+            ["Model B", "95.0"]
+        ]
+    }
+
+    result = analyze_comparison_table(table)
+
+    assert len(result["best_models"][0]["models"]) == 2
+
+
+def test_reject_merged_score_cell():
+
+    table = {
+        "page_number": 8,
+        "headers": ["Model", "BLEU"],
+        "rows": [
+            ["Transformer", "27.3 28.4"]
+        ]
+    }
+
+    result = analyze_comparison_table(table)
+
+    assert result["status"] == "skipped"
+    assert len(result["rejected_rows"]) == 1
+
+
+def test_dataset_from_metric_header():
+
+    table = {
+        "page_number": 5,
+        "headers": ["Model", "CIFAR-10 Accuracy"],
+        "rows": [
+            ["CNN", "91.2"],
+            ["ResNet", "94.5"],
+            ["Proposed", "97.2"]
+        ]
+    }
+
+    result = analyze_comparison_table(table)
+
+    assert result["status"] == "analyzed"
+    assert result["comparisons"][0]["dataset"] == "CIFAR-10"
+    assert result["comparisons"][0]["score"] == 91.2
+    assert result["best_models"][0]["dataset"] == "CIFAR-10"
+
+
+def test_dataset_from_separate_column():
+
+    table = {
+        "page_number": 6,
+        "headers": ["Model", "Dataset", "Accuracy"],
+        "rows": [
+            ["CNN", "CIFAR-10", "91.2"],
+            ["ResNet", "ImageNet", "78.6"]
+        ]
+    }
+
+    result = analyze_comparison_table(table)
+
+    assert result["status"] == "analyzed"
+    assert result["comparisons"][0]["dataset"] == "CIFAR-10"
+    assert result["comparisons"][1]["dataset"] == "ImageNet"
+
+
+def test_result_contains_page_and_evidence():
+
+    table = {
+        "page_number": 8,
+        "headers": ["Model", "Accuracy"],
+        "rows": [
+            ["CNN", "91.2"]
+        ]
+    }
+
+    result = analyze_comparison_table(table)
+
+    comparison = result["comparisons"][0]
+
+    assert comparison["page_number"] == 8
+    assert comparison["evidence"] == "Model: CNN | Accuracy: 91.2"
+    assert comparison["evidence_source"] == "research_table"
+
+
+def test_reject_multiple_bleu_directions():
+
+    table = {
+        "page_number": 8,
+        "headers": ["Model", "BLEU EN-DE EN-FR"],
+        "rows": [
+            ["ByteNet [18]", "23.75"]
+        ]
+    }
+
+    result = analyze_comparison_table(table)
+
+    assert result["status"] == "skipped"
+    assert len(result["comparisons"]) == 0
+    assert len(result["rejected_rows"]) == 1
+
+
+def test_extract_experimental_setting():
+
+    table = {
+        "page_number": 10,
+        "headers": [
+            "Parser",
+            "Training",
+            "WSJ 23 F1"
+        ],
+        "rows": [
+            [
+                "Transformer (4 layers)",
+                "semi-supervised",
+                "92.7"
+            ]
+        ]
+    }
+
+    result = analyze_comparison_table(table)
+
+    comparison = result["comparisons"][0]
+
+    assert comparison["experimental_setting"] == "semi-supervised"
+    assert comparison["dataset"] == "Wall Street Journal (WSJ)"
+
+
+def test_preserve_different_experimental_settings():
+
+    table = {
+        "page_number": 10,
+        "headers": [
+            "Parser",
+            "Training",
+            "WSJ 23 F1"
+        ],
+        "rows": [
+            [
+                "Transformer (4 layers)",
+                "WSJ only, discriminative",
+                "91.3"
+            ],
+            [
+                "Transformer (4 layers)",
+                "semi-supervised",
+                "92.7"
+            ]
+        ]
+    }
+
+    result = analyze_comparison_table(table)
+
+    assert len(result["comparisons"]) == 2
+
+    assert (
+        result["comparisons"][0]["experimental_setting"]
+        == "WSJ only, discriminative"
+    )
+
+    assert (
+        result["comparisons"][1]["experimental_setting"]
+        == "semi-supervised"
+    )
