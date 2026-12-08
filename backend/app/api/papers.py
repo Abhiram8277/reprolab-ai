@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from backend.app.services.experiment_config_service import build_experiment_config
 from backend.app.services.dataset_metric_service import (
     extract_datasets,
     extract_evaluation_metrics
@@ -538,6 +539,7 @@ async def generate_research_report(file: UploadFile = File(...)):
         verified_extraction, validated_count, rejected_count = (
             await get_verified_research(pages)
         )
+        experiment_config = build_experiment_config(verified_extraction,pages)
 
         # Step 4: Extract tables
         tables = await asyncio.to_thread(
@@ -581,6 +583,7 @@ async def generate_research_report(file: UploadFile = File(...)):
                 "validated_claims": validated_count,
                 "rejected_claims": rejected_count
             },
+            "experiment_config": experiment_config,
             "table_analysis": {
                 "total_tables": len(tables),
                 "analyzed_tables": analyzed_tables,
