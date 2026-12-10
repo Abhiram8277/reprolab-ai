@@ -64,11 +64,12 @@ async def read_pdf_upload(file: UploadFile):
 
 
 
-async def get_verified_research(pages):
+async def get_verified_research(pages, tables=None):
 
     extraction = await asyncio.to_thread(
         extract_research_information,
-        pages
+        pages,
+        tables
     )
 
     validated, rejected = validate_evidence(
@@ -532,19 +533,26 @@ async def generate_research_report(file: UploadFile = File(...)):
 
         pages = extracted_data["pages"]
 
-        # Step 2: Detect research sections
-        sections = extract_sections(pages)
-
-        # Step 3: Extract and validate research information
-        verified_extraction, validated_count, rejected_count = (
-            await get_verified_research(pages)
-        )
-        experiment_config = build_experiment_config(verified_extraction,pages)
-
-        # Step 4: Extract tables
+        # Step 2: Extract tables
         tables = await asyncio.to_thread(
             extract_pdf_tables,
             content
+        )
+
+        # Step 3: Detect research sections using table information
+        sections = extract_sections(
+            pages,
+            tables
+        )
+
+        # Step 4: Extract and validate research information
+        verified_extraction, validated_count, rejected_count = (
+            await get_verified_research(pages, tables)
+        )
+
+        experiment_config = build_experiment_config(
+            verified_extraction,
+            pages
         )
 
         # Step 5: Analyze extracted tables

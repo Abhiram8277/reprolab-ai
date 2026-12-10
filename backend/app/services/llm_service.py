@@ -6,8 +6,16 @@ import time
 import ollama
 
 from backend.app.schemas.research import ResearchExtraction
-from backend.app.services.section_service import identify_section
+from backend.app.services.section_service import (
+    identify_section,
+    build_table_header_lookup,
+    is_table_header
+)
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s"
+)
 
 logger = logging.getLogger(__name__)
 
@@ -68,16 +76,26 @@ EXPERIMENTAL_KEYWORDS = [
 ]
 
 
-def select_relevant_text(pages):
+def select_relevant_text(pages, tables=None):
     selected = []
     current_section = None
     detected_sections = False
 
+    header_lookup = build_table_header_lookup(tables)
+
     for page in pages:
         relevant_lines = []
+        page_number = page["page_number"]
 
         for line in page["text"].splitlines():
             section = identify_section(line)
+
+            if section and is_table_header(
+                line,
+                page_number,
+                header_lookup
+            ):
+                section = None
 
             if section:
                 current_section = section
@@ -90,7 +108,7 @@ def select_relevant_text(pages):
 
         if relevant_lines:
             selected.append({
-                "page_number": page["page_number"],
+                "page_number": page_number,
                 "text": "\n".join(relevant_lines)
             })
 
@@ -110,6 +128,7 @@ def select_relevant_text(pages):
     )
 
     return selected
+
 
 
 def create_chunks(pages):
@@ -152,32 +171,75 @@ def select_chunks(chunks):
     if len(chunks) <= MAX_CHUNKS:
         return chunks
 
-    ranked = sorted(
-        enumerate(chunks),
-        key=lambda item: (
-            -get_chunk_priority(item[1]),
-            item[0]
-        )
-    )
-
-    selected_indexes = {
-        index
-        for index, chunk in ranked[:MAX_CHUNKS]
+    section_groups = {
+        "abstract": [],
+        "methodology": [],
+        "experiments": [],
+        "results": [],
+        "introduction": [],
+        "discussion": [],
+        "conclusion": []
     }
 
-    selected = [
-        chunk
-        for index, chunk in enumerate(chunks)
-        if index in selected_indexes
+    for index, chunk in enumerate(chunks):
+        text = chunk["text"].lower()
+
+        for section in section_groups:
+            if f"[section: {section}]" in text:
+                section_groups[section].append((index, chunk))
+                break
+
+    selected = []
+    selected_indexes = set()
+
+    priority_order = [
+        "abstract",
+        "methodology",
+        "experiments",
+        "results",
+        "introduction",
+        "discussion",
+        "conclusion"
     ]
 
+    for section in priority_order:
+        candidates = section_groups[section]
+
+        if candidates and len(selected) < MAX_CHUNKS:
+            index, chunk = candidates[0]
+
+            selected.append(chunk)
+            selected_indexes.add(index)
+
+    if len(selected) < MAX_CHUNKS:
+        remaining = [
+            (index, chunk)
+            for index, chunk in enumerate(chunks)
+            if index not in selected_indexes
+        ]
+
+        remaining.sort(
+            key=lambda item: (
+                -get_chunk_priority(item[1]),
+                item[0]
+            )
+        )
+
+        for index, chunk in remaining:
+            if len(selected) >= MAX_CHUNKS:
+                break
+
+            selected.append(chunk)
+            selected_indexes.add(index)
+
     logger.info(
-        "Selected %s chunks from %s total chunks",
+        "Section-aware selection: %s chunks selected from %s",
         len(selected),
         len(chunks)
     )
 
     return selected
+
 
 
 def normalize_extraction(data, default_page):
@@ -393,22 +455,48 @@ def remove_duplicates(extraction):
     return extraction
 
 
+
 def extract_research_information(pages):
     total_start_time = time.perf_counter()
-
+    relevant_pages = select_relevant_text(pages, tables)
     extraction = ResearchExtraction()
+
+    logger.info("Starting research information extraction")
 
     relevant_pages = select_relevant_text(pages)
 
+    relevant_characters = sum(
+        len(page["text"]) for page in relevant_pages
+    )
+
+    logger.info(
+        "Relevant pages: %s | Relevant characters: %s",
+        len(relevant_pages),
+        relevant_characters
+    )
+
     all_chunks = create_chunks(relevant_pages)
+
+    logger.info(
+        "Total chunks created: %s",
+        len(all_chunks)
+    )
 
     chunks = select_chunks(all_chunks)
 
     logger.info(
-        "Research extraction started | Selected chunks: %s | Total chunks: %s",
-        len(chunks),
-        len(all_chunks)
+        "Selected chunks: %s",
+        len(chunks)
     )
+
+    for index, chunk in enumerate(chunks, start=1):
+        logger.info(
+            "Chunk %s | Page: %s | Priority: %s | Preview: %s",
+            index,
+            chunk["page_number"],
+            get_chunk_priority(chunk),
+            chunk["text"][:200].replace("\n", " ")
+        )
 
     if not chunks:
         logger.warning("No relevant research text found")
@@ -424,8 +512,6 @@ def extract_research_information(pages):
 
         default_page = chunk["page_number"]
 
-        result = None
-
         logger.info(
             "Starting chunk %s/%s | Page: %s | Characters: %s",
             index,
@@ -433,6 +519,8 @@ def extract_research_information(pages):
             default_page,
             len(page_text)
         )
+
+        result = None
 
         for attempt in range(MAX_RETRIES + 1):
             try:
